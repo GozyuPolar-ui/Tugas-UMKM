@@ -88,3 +88,18 @@ input, textarea, select { display:block; width:100%; margin-top:4px; padding:10p
   .badge-harga { min-width:46px; height:46px; font-size:.9rem; }
 }
 @media (prefers-reduced-motion: reduce) { .foto { transition:none; } }
+
+/* ---------- panel hasil pembayaran ---------- */
+.hasil { grid-column:1 / -1; max-width:420px; margin:0 auto; padding:36px 24px 28px; text-align:center; }
+.hasil .ikon { width:64px; height:64px; margin:0 auto 14px; border-radius:50%; display:grid; place-items:center;
+  font-size:2rem; font-weight:800; line-height:1; color:#fff; }
+.ikon.sukses { background:#2e7d32; }
+.ikon.tunggu { background:var(--sun); color:var(--ink); }
+.ikon.gagal  { background:var(--err); }
+.hasil h2 { margin:0 0 6px; font-family:'Arvo',Georgia,serif; font-size:1.4rem; color:var(--brand-dark); }
+.hasil .deskripsi { margin:0; }
+.hasil .btn { margin-top:20px; }
+.btn-teks { display:block; margin:12px auto 0; padding:6px 10px; border:0; background:none; color:var(--brand-dark);
+  font:inherit; font-size:.88rem; font-weight:700; text-decoration:underline; cursor:pointer; }
+.btn-teks:focus-visible { outline:3px solid var(--sun); outline-offset:3px; border-radius:6px; }
+.hasil .detail { margin:12px 0 0; font-size:.75rem; color:var(--muted); word-break:break-word; }

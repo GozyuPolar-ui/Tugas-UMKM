@@ -135,6 +135,24 @@ function muatSnap() {
   });
 }
 
+const linkWA = teks => `https://wa.me/${TOKO.wa}?text=${encodeURIComponent(teks)}`;
+
+// Panel hasil di dalam modal (pengganti alert)
+function tampilHasil({ jenis, judul, pesan, tombol, detail }) {
+  const ikon = { sukses: '✓', tunggu: '!', gagal: '×' }[jenis];
+  if (!modal.open) modal.showModal();
+  isi.innerHTML = `
+    <div class="hasil" role="alert">
+      <div class="ikon ${jenis}" aria-hidden="true">${ikon}</div>
+      <h2 id="judul">${esc(judul)}</h2>
+      <p class="deskripsi">${esc(pesan)}</p>
+      ${detail ? `<p class="detail">${esc(detail)}</p>` : ''}
+      ${tombol ? `<a class="btn" href="${esc(tombol.url)}">${esc(tombol.label)}</a>` : ''}
+      <button type="button" class="btn-teks" id="tutup-hasil">Tutup</button>
+    </div>`;
+  $('tutup-hasil').addEventListener('click', () => modal.close());
+}
+
 async function kirim(p, f) {
   const qty = Number(f.qty.value);
   const nama = f.nama.value.trim();
@@ -165,25 +183,33 @@ async function kirim(p, f) {
     return;
   }
 
-  // buka WhatsApp, status = teks status pembayaran
-  const keWA = status => {
-    const teks = [
-      'Halo, saya mau pesan:',
-      online ? `Order ID: ${orderId}` : '',
-      `Produk: ${p.nama} x${qty}`,
-      `Total: ${rupiah(p.harga * qty)}`,
-      `Pembayaran: ${status}`,
-      `Nama: ${nama}`,
-      `Alamat: ${alamat}`,
-      catatan ? `Catatan: ${catatan}` : ''
-    ].filter(Boolean).join('\n');
-    window.location.href = `https://wa.me/${TOKO.wa}?text=${encodeURIComponent(teks)}`;
+  const buatTeks = status => [
+    'Halo, saya mau pesan:',
+    online ? `Order ID: ${orderId}` : '',
+    `Produk: ${p.nama} x${qty}`,
+    `Total: ${rupiah(p.harga * qty)}`,
+    `Pembayaran: ${status}`,
+    `Nama: ${nama}`,
+    `Alamat: ${alamat}`,
+    catatan ? `Catatan: ${catatan}` : ''
+  ].filter(Boolean).join('\n');
+
+  // Cash: langsung ke WhatsApp
+  if (!online) { window.location.href = linkWA(buatTeks('Cash')); return; }
+
+  // Pesan WA kalau pembayaran online bermasalah
+  const waMasalah = linkWA(`Halo, pesanan ${orderId} (${p.nama} x${qty}, ${rupiah(p.harga * qty)}) sudah tercatat tapi pembayaran online belum selesai. Bisa dibantu?`);
+  const tombolMasalah = { label: 'Hubungi penjual via WhatsApp', url: waMasalah };
+
+  // Setelah bayar: tampilkan panel, lalu otomatis ke WhatsApp
+  const berhasil = (status, judul, pesan) => {
+    const url = linkWA(buatTeks(status));
+    tampilHasil({ jenis: status.includes('LUNAS') ? 'sukses' : 'tunggu', judul, pesan,
+      tombol: { label: 'Kirim konfirmasi ke WhatsApp', url } });
+    setTimeout(() => { window.location.href = url; }, 3000);
   };
 
-  // ----- Cash: langsung ke WA -----
-  if (!online) return keWA('Cash');
-
-  // ----- Online: bayar dulu lewat Midtrans, baru ke WA -----
+  // Online: bayar dulu lewat Midtrans, baru ke WhatsApp
   try {
     const res = await fetch(CONFIG.MIDTRANS.TOKEN_ENDPOINT, {
       method: 'POST',
@@ -194,24 +220,30 @@ async function kirim(p, f) {
       },
       body: JSON.stringify({ order_id: orderId, product_id: p.id, qty, nama })
     });
-const hasil = await res.json().catch(() => ({}));
-console.log('Respon token Midtrans:', res.status, hasil);
-if (!hasil.token) throw new Error(hasil.error || hasil.message || hasil.msg || ('HTTP ' + res.status));
-const token = hasil.token;
+    const hasil = await res.json().catch(() => ({}));
+    console.log('Respon token Midtrans:', res.status, hasil);   // detail teknis hanya di Console
+    if (!hasil.token) throw new Error(hasil.error || hasil.message || ('HTTP ' + res.status));
+    const token = hasil.token;
 
     await muatSnap();
     modal.close();   // wajib, kalau <dialog> masih terbuka popup Midtrans tidak kelihatan
     window.snap.pay(token, {
-      onSuccess: () => keWA('Online - LUNAS (Midtrans Sandbox)'),
-      onPending: () => keWA('Online - MENUNGGU PEMBAYARAN (Midtrans Sandbox)'),
-      onError:   () => alert('Pembayaran gagal. Hubungi penjual via WhatsApp.'),
-      onClose:   () => alert('Pembayaran belum selesai. Pesanan sudah tercatat, hubungi penjual via WhatsApp.')
+      onSuccess: () => berhasil('Online - LUNAS (Midtrans Sandbox)', 'Pembayaran berhasil',
+        'Terima kasih! Kamu akan diarahkan ke WhatsApp penjual dalam beberapa detik. Kalau tidak terbuka, tekan tombol di bawah.'),
+      onPending: () => berhasil('Online - MENUNGGU PEMBAYARAN (Midtrans Sandbox)', 'Menunggu pembayaran',
+        'Pesananmu sudah tercatat. Selesaikan pembayaran sesuai instruksi, lalu konfirmasi ke penjual lewat WhatsApp.'),
+      onError: () => tampilHasil({ jenis: 'gagal', judul: 'Pembayaran gagal',
+        pesan: 'Pesananmu sudah tercatat, tapi pembayaran tidak berhasil diproses. Hubungi penjual untuk menyelesaikannya.',
+        tombol: tombolMasalah }),
+      onClose: () => tampilHasil({ jenis: 'tunggu', judul: 'Pembayaran belum selesai',
+        pesan: 'Kamu menutup jendela pembayaran. Pesananmu sudah tercatat, jadi tinggal hubungi penjual untuk menyelesaikannya.',
+        tombol: tombolMasalah })
     });
   } catch (err) {
-    console.error(err);
-    alert('Pembayaran online gagal dimulai: ' + err.message);
-    btn.disabled = false;
-    btn.textContent = 'Pesan sekarang';
+    console.error('Midtrans:', err);
+    tampilHasil({ jenis: 'gagal', judul: 'Pembayaran online belum bisa dimulai',
+      pesan: 'Pesananmu sudah tercatat. Silakan hubungi penjual untuk menyelesaikan pembayaran (misalnya dengan Cash).',
+      tombol: tombolMasalah, detail: err.message });
   }
 }
 
