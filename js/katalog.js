@@ -1,5 +1,5 @@
 // js/katalog.js
-// Katalog (Best Seller + Menu) + modal detail + kirim pesanan (simpan ke Supabase, lalu buka WhatsApp).
+// Katalog (Best Seller + Menu) + modal detail + kirim pesanan (simpan ke Supabase, lalu buka WhatsApp / Midtrans).
 
 const TOKO = CONFIG.TOKO;
 let produk = [];
@@ -99,6 +99,12 @@ function bukaModal(id) {
         <label>Nama <input type="text" name="nama" maxlength="100" autocomplete="name"></label>
         <label>Alamat pengiriman <textarea name="alamat" rows="2" maxlength="300" autocomplete="street-address"></textarea></label>
         <label>Catatan (opsional) <textarea name="catatan" rows="2" maxlength="300"></textarea></label>
+        <label>Pembayaran
+          <select name="bayar">
+            <option value="online">Bayar online</option>
+            <option value="cash">Cash</option>
+          </select>
+        </label>
         <p class="total">Total <strong id="total">${rupiah(p.harga)}</strong></p>
         <p class="galat" id="galat" role="alert"></p>
         <button type="submit" class="btn" id="btn-pesan">Pesan sekarang</button>
@@ -116,12 +122,25 @@ function bukaModal(id) {
   if (!modal.open) modal.showModal();
 }
 
-// ---------- kirim pesanan: simpan ke DB dulu, baru buka WA ----------
+// ---------- kirim pesanan: simpan ke DB dulu, baru buka WA / Midtrans ----------
+function muatSnap() {
+  if (window.snap) return Promise.resolve();
+  return new Promise((ok, gagal) => {
+    const s = document.createElement('script');
+    s.src = CONFIG.MIDTRANS.SNAP_URL;
+    s.dataset.clientKey = CONFIG.MIDTRANS.CLIENT_KEY;
+    s.onload = ok;
+    s.onerror = () => gagal(new Error('Midtrans gagal dimuat'));
+    document.head.appendChild(s);
+  });
+}
+
 async function kirim(p, f) {
   const qty = Number(f.qty.value);
   const nama = f.nama.value.trim();
   const alamat = f.alamat.value.trim();
   const catatan = f.catatan.value.trim();
+  const online = f.bayar.value === 'online';
   const galat = $('galat'), btn = $('btn-pesan');
 
   if (!Number.isInteger(qty) || qty < 1 || qty > p.stok) { galat.textContent = `Jumlah harus antara 1 dan ${p.stok}.`; return; }
@@ -131,33 +150,69 @@ async function kirim(p, f) {
   btn.disabled = true;
   btn.textContent = 'Memproses...';
 
-  // Harga dan stok dicek ulang di server oleh fungsi buat_pesanan
-  const { error } = await db.rpc('buat_pesanan', {
-    p_product_id: p.id,
-    p_qty: qty,
-    p_nama: nama,
-    p_alamat: alamat,
-    p_catatan: catatan || null
-  });
+  const orderId = 'BB-' + Date.now();
+  const tanda = online ? `[${orderId} | Online] ` : '[Cash] ';
 
+  const { error } = await db.rpc('buat_pesanan', {
+    p_product_id: p.id, p_qty: qty, p_nama: nama, p_alamat: alamat,
+    p_catatan: (tanda + catatan).trim()
+  });
   if (error) {
     galat.textContent = error.message || 'Pesanan gagal disimpan. Coba lagi.';
     btn.disabled = false;
     btn.textContent = 'Pesan sekarang';
-    muatProduk().then(render).catch(() => {});   // stok mungkin berubah
+    muatProduk().then(render).catch(() => {});
     return;
   }
 
-  const teks = [
-    'Halo, saya mau pesan:',
-    `Produk: ${p.nama} x${qty}`,
-    `Total: ${rupiah(p.harga * qty)}`,
-    `Nama: ${nama}`,
-    `Alamat: ${alamat}`,
-    catatan ? `Catatan: ${catatan}` : ''
-  ].filter(Boolean).join('\n');
+  // buka WhatsApp, status = teks status pembayaran
+  const keWA = status => {
+    const teks = [
+      'Halo, saya mau pesan:',
+      online ? `Order ID: ${orderId}` : '',
+      `Produk: ${p.nama} x${qty}`,
+      `Total: ${rupiah(p.harga * qty)}`,
+      `Pembayaran: ${status}`,
+      `Nama: ${nama}`,
+      `Alamat: ${alamat}`,
+      catatan ? `Catatan: ${catatan}` : ''
+    ].filter(Boolean).join('\n');
+    window.location.href = `https://wa.me/${TOKO.wa}?text=${encodeURIComponent(teks)}`;
+  };
 
-  window.location.href = `https://wa.me/${TOKO.wa}?text=${encodeURIComponent(teks)}`;
+  // ----- Cash: langsung ke WA -----
+  if (!online) return keWA('Cash');
+
+  // ----- Online: bayar dulu lewat Midtrans, baru ke WA -----
+  try {
+    const res = await fetch(CONFIG.MIDTRANS.TOKEN_ENDPOINT, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: CONFIG.SUPABASE_ANON_KEY,
+        Authorization: 'Bearer ' + CONFIG.SUPABASE_ANON_KEY
+      },
+      body: JSON.stringify({ order_id: orderId, product_id: p.id, qty, nama })
+    });
+const hasil = await res.json().catch(() => ({}));
+console.log('Respon token Midtrans:', res.status, hasil);
+if (!hasil.token) throw new Error(hasil.error || hasil.message || hasil.msg || ('HTTP ' + res.status));
+const token = hasil.token;
+
+    await muatSnap();
+    modal.close();   // wajib, kalau <dialog> masih terbuka popup Midtrans tidak kelihatan
+    window.snap.pay(token, {
+      onSuccess: () => keWA('Online - LUNAS (Midtrans Sandbox)'),
+      onPending: () => keWA('Online - MENUNGGU PEMBAYARAN (Midtrans Sandbox)'),
+      onError:   () => alert('Pembayaran gagal. Hubungi penjual via WhatsApp.'),
+      onClose:   () => alert('Pembayaran belum selesai. Pesanan sudah tercatat, hubungi penjual via WhatsApp.')
+    });
+  } catch (err) {
+    console.error(err);
+    alert('Pembayaran online gagal dimulai: ' + err.message);
+    btn.disabled = false;
+    btn.textContent = 'Pesan sekarang';
+  }
 }
 
 // ---------- tutup modal + link langsung ke produk ----------
